@@ -1,0 +1,116 @@
+//-----------------------------------------------------------------------------------------------------------------------------------------------------
+//Create database
+create or replace database AV_TEST_DB;
+
+//-----------------------------------------------------------------------------------------------------------------------------------------------------
+//Create schema
+create or replace schema AV_TEST_DB.PUBLIC;
+
+//-----------------------------------------------------------------------------------------------------------------------------------------------------
+//Create OBT FACT_SALES_T 
+create or replace TABLE AV_TEST_DB.PUBLIC.FACT_SALES_T cluster by (YEAR)(
+	PRODUCT VARCHAR(16777216),
+	DATE DATE,
+	REGION VARCHAR(16777216),
+	TOTAL_SALES NUMBER(38,2),
+	REGION_SK NUMBER(38,0),
+	DATE_KEY NUMBER(8,0),
+	PRODUCT_SK NUMBER(38,0),
+	YEAR NUMBER(4,0)
+);
+
+//-----------------------------------------------------------------------------------------------------------------------------------------------------
+//Create dim table DIM_REGION_T from the OBT FACT_SALES_T
+
+CREATE OR REPLACE TABLE AV_TEST_DB.PUBLIC.DIM_REGION_T (
+    REGION_SK NUMBER(38, 0) IDENTITY(1, 1), -- Surrogate Key, automatically generated and incremented
+    REGION_NAME VARCHAR(16777216) NOT NULL,  -- The natural key/descriptive attribute from FACT_SALES_T
+    CONSTRAINT PK_DIM_REGION_T PRIMARY KEY (REGION_SK),
+    CONSTRAINT UQ_REGION_NAME UNIQUE (REGION_NAME) -- Ensures no duplicate region names
+);
+
+//Insert uique regions into the REGION_NAME column of the DIM_REGION_T table:
+INSERT INTO AV_TEST_DB.PUBLIC.DIM_REGION_T (
+    REGION_NAME
+)
+SELECT DISTINCT
+    REGION
+FROM AV_TEST_DB.PUBLIC.FACT_SALES_T
+-- The WHERE clause ensures you only insert new regions if you run this multiple times
+-- This assumes FACT_SALES_T is already populated with data
+WHERE REGION IS NOT NULL
+AND REGION NOT IN (SELECT REGION_NAME FROM AV_TEST_DB.PUBLIC.DIM_REGION_T);
+
+//-----------------------------------------------------------------------------------------------------------------------------------------------------
+// Create a dim prodct table DIM_PRODUCT_T from the OBT FACT_SALES_T:
+
+CREATE OR REPLACE TABLE AV_TEST_DB.PUBLIC.DIM_PRODUCT_T (
+    PRODUCT_SK NUMBER(38, 0) IDENTITY(1, 1), -- Surrogate Key, automatically generated
+    PRODUCT_NAME VARCHAR(16777216) NOT NULL, -- The natural key/descriptive attribute
+    CONSTRAINT PK_DIM_PRODUCT_T PRIMARY KEY (PRODUCT_SK),
+    CONSTRAINT UQ_PRODUCT_NAME UNIQUE (PRODUCT_NAME) -- Ensures no duplicate product names
+);
+
+//Insert uique products into the PRODUCT_NAME column of the DIM_PRODUCT_T table:
+INSERT INTO AV_TEST_DB.PUBLIC.DIM_PRODUCT_T (
+    PRODUCT_NAME
+)
+SELECT DISTINCT
+    PRODUCT
+FROM AV_TEST_DB.PUBLIC.FACT_SALES_T
+-- Assuming FACT_SALES_T is populated, this ensures you only insert products 
+-- that aren't already in the dimension table (for re-running the script)
+WHERE PRODUCT IS NOT NULL
+AND PRODUCT NOT IN (SELECT PRODUCT_NAME FROM AV_TEST_DB.PUBLIC.DIM_PRODUCT_T);
+
+//-----------------------------------------------------------------------------------------------------------------------------------------------------
+
+Add Key column in the OBT FACT_SALES_T for dimensional modelling:
+
+-- Add the Region Surrogate Key column
+ALTER TABLE AV_TEST_DB.PUBLIC.FACT_SALES_T
+ADD COLUMN REGION_SK NUMBER(38, 0);
+
+-- Add the Product Surrogate Key column
+ALTER TABLE AV_TEST_DB.PUBLIC.FACT_SALES_T
+ADD COLUMN PRODUCT_SK NUMBER(38, 0);
+
+//-----------------------------------------------------------------------------------------------------------------------------------------------------
+//Injesting the dimension key columns into the OBT FACT_SALES_T for dimensional modelling:
+
+-- Populate REGION_SK
+UPDATE AV_TEST_DB.PUBLIC.FACT_SALES_T F
+SET F.REGION_SK = DR.REGION_SK
+FROM AV_TEST_DB.PUBLIC.DIM_REGION_T DR
+WHERE F.REGION = DR.REGION_NAME;
+
+-- Populate PRODUCT_SK
+UPDATE AV_TEST_DB.PUBLIC.FACT_SALES_T F
+SET F.PRODUCT_SK = DP.PRODUCT_SK
+FROM AV_TEST_DB.PUBLIC.DIM_PRODUCT_T DP
+WHERE F.PRODUCT = DP.PRODUCT_NAME;
+
+//-----------------------------------------------------------------------------------------------------------------------------------------------------
+//Creation of final fact table FACT_SALES_FINAL_T with DATE, PRODUCT_SK, REGION_SK and TOTAL_SALES from the OBT FACT_SALES_T 
+// along with a calculated column YEAR taking the year element from the DATE column and partitioning the table by the same column.
+
+CREATE OR REPLACE TABLE AV_TEST_DB.PUBLIC.FACT_SALES_FINAL_T AS
+SELECT
+    DATE,           -- The actual date
+    REGION_SK,      -- Surrogate Key for Region
+    PRODUCT_SK,     -- Surrogate Key for Product
+    TOTAL_SALES     -- The measure
+FROM
+    AV_TEST_DB.PUBLIC.FACT_SALES_T;
+
+//Add a calculated column YEAR:
+ALTER TABLE AV_TEST_DB.PUBLIC.FACT_SALES_FINAL_T
+ADD COLUMN YEAR NUMBER(4, 0); -- A standard integer for the year (e.g., 2024)
+
+Ingesting the Year element of the column DATE:
+UPDATE AV_TEST_DB.PUBLIC.FACT_SALES_FINAL_T
+SET YEAR = YEAR(DATE);
+
+//Partition by YEAR column
+ALTER TABLE AV_TEST_DB.PUBLIC.FACT_SALES_FINAL_T
+CLUSTER BY (YEAR);
